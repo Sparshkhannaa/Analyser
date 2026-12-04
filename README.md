@@ -104,12 +104,14 @@ Positions opened before this logic existed have no stored `stop_pct` and keep th
 
 ### 7. News Sentiment (logged only)
 
-Each run, `sentiment.py` pulls recent Yahoo Finance headlines for every scanned ticker and has **Claude Haiku** (`claude-haiku-5-5`) mark each one as relevant or not, then score it from −1 (clearly negative for the stock over the next week) to +1. The feed often attaches articles about other companies, so only relevant headlines count toward the ticker's score.
+Each run, `sentiment.py` pulls recent Yahoo Finance headlines for every scanned ticker and scores them with **FinBERT** (`ProsusAI/finbert`), a free finance-tuned model that runs locally on CPU. No API key and no cost.
 
+- **Relevance:** the Yahoo feed attaches many articles about other companies, so a headline only counts if it names the company (see `COMPANY_ALIASES` in `sentiment.py`; index ETFs count market-wide news). Each relevant headline scores P(positive) − P(negative), from −1 to +1, and the ticker's score is their average.
 - **It does not affect trades.** Free news has no history, so its value can't be backtested yet. Scores are stored in `paper_trading.db` (`headlines`, `sentiment_log`) and shown in Telegram (`news +0.4`, plus a *Notable news* section for |score| ≥ 0.5) and on the dashboard.
 - **Test it before using it:** once a few months are logged, run `python sentiment.py --evaluate`. It measures whether sentiment predicted the next 5-day return (rank correlation and returns by negative/neutral/positive bucket).
-- **Cost:** each headline is scored once; about 20 small Haiku calls a day, a few cents a month.
-- **Credentials:** set the `ANTHROPIC_API_KEY` repository secret for GitHub Actions. Locally, run `ant auth login` or set `ANTHROPIC_API_KEY`. Without credentials, sentiment is skipped and trading runs as normal.
+- **Limits:** FinBERT reads tone, not context. "Mastercard soars, outruns Visa" counts as positive for Visa, and clickbait questions often score strongly.
+- **Setup:** `torch` and `transformers` are in `requirements.txt`; the model (~420 MB) downloads on first use and GitHub Actions caches it. On Linux, install the CPU build of torch first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`. If either is missing, sentiment is skipped and trading runs as normal.
+- **Optional paid scorer:** `SENTIMENT_BACKEND=claude` uses Claude Haiku instead, which judges relevance itself and writes a one-line summary. It needs an Anthropic API key (billed separately from a Claude Pro subscription). `SENTIMENT_BACKEND=off` disables sentiment.
 
 ```bash
 python sentiment.py --tickers AAPL XOM   # score now and print
@@ -235,7 +237,7 @@ Analyser/
 ├── backtest.py          # Simulation engine and metrics
 ├── risk.py              # Shared trade rules: hold period, volatility stop, exit replay
 ├── trader.py            # Daily paper trader (GitHub Actions)
-├── sentiment.py         # News sentiment via Claude Haiku (logged, not traded)
+├── sentiment.py         # News sentiment via FinBERT (logged, not traded)
 ├── db.py                # SQLite storage for positions, queued entries, run log
 ├── alerts.py            # Telegram messages
 ├── dashboard/           # Streamlit dashboard
@@ -263,7 +265,7 @@ Analyser/
 pytest -v
 ```
 
-95 tests covering feature engineering, model training (including leakage checks), backtest accounting, scanner logic, model caching, regime filtering, the paper trader, and news sentiment (with a fake Claude client, so tests make no API calls).
+109 tests covering feature engineering, model training (including leakage checks), backtest accounting, scanner logic, model caching, regime filtering, the paper trader, and news sentiment (with fake models, so tests download nothing and make no API calls).
 
 ## Requirements
 

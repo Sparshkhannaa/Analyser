@@ -38,7 +38,16 @@ jobs:
           cache: 'pip'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          # CPU-only PyTorch for FinBERT (the default Linux build adds ~2 GB of GPU libraries)
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: Restore FinBERT model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-finbert-v1
 
       - name: Restore model cache
         uses: actions/cache@v4
@@ -52,8 +61,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # Optional: news sentiment via Claude Haiku (logged only). Skipped if unset.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          HF_HUB_DISABLE_TELEMETRY: '1'
         run: python trader.py ${{ inputs.force && '--force' || '' }}
 
       - name: Commit updated database

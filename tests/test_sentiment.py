@@ -42,9 +42,15 @@ class FakeClient:
 
 
 def _run(tmp_path, client, items_by_ticker, **kw):
+    """Run get_sentiment with the (paid, optional) Claude scorer on a fake client."""
+    from sentiment import ClaudeScorer
+    return _run_scorer(tmp_path, ClaudeScorer(client), items_by_ticker, **kw)
+
+
+def _run_scorer(tmp_path, scorer, items_by_ticker, **kw):
     from sentiment import get_sentiment
     with patch("sentiment.fetch_headlines", side_effect=lambda t: items_by_ticker.get(t, [])):
-        return get_sentiment(list(items_by_ticker), db_path=str(tmp_path / "s.db"), client=client,
+        return get_sentiment(list(items_by_ticker), db_path=str(tmp_path / "s.db"), scorer=scorer,
                              run_date="2026-12-03", **kw)
 
 
@@ -138,6 +144,106 @@ def test_no_relevant_headlines_gives_nan_not_zero(tmp_path):
     out = _run(tmp_path, client, {"AAPL": _items("Other co")})
     assert math.isnan(out.iloc[0]["sentiment"])
     assert out.iloc[0]["n_relevant"] == 0
+
+
+# ── FinBERT (free default) ─────────────────────────────────────────────────────
+
+class FakePipe:
+    """Stands in for the transformers FinBERT pipeline: keyword-driven labels."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, texts, **kw):
+        self.calls.append(list(texts))
+        out = []
+        for t in texts:
+            pos, neg = (0.9, 0.05) if "beats" in t else (0.05, 0.9) if "probe" in t else (0.1, 0.1)
+            out.append([{"label": "positive", "score": pos}, {"label": "negative", "score": neg},
+                        {"label": "neutral", "score": 1 - pos - neg}])
+        return out
+
+
+def test_finbert_scores_only_headlines_that_name_the_company(tmp_path):
+    from sentiment import FinbertScorer
+
+    pipe = FakePipe()
+    items = _items(
+        "Apple beats estimates",                          # relevant, positive
+        "Regulators open probe into Apple App Store",     # relevant, negative
+        "Meta beats on ad revenue",                       # about another company
+        "Stocks rise as Fed holds",                       # market news, not Apple
+    )
+    out = _run_scorer(tmp_path, FinbertScorer(pipe=pipe), {"AAPL": items})
+
+    assert pipe.calls == [[
+        "Apple beats estimates", "Regulators open probe into Apple App Store",
+    ]]
+    row = out.iloc[0]
+    assert row["n_relevant"] == 2
+    assert row["sentiment"] == pytest.approx(((0.9 - 0.05) + (0.05 - 0.9)) / 2)
+    assert "2 of 4 headlines name AAPL" in row["news_summary"]
+
+
+def test_finbert_no_relevant_headlines_skips_model(tmp_path):
+    from sentiment import FinbertScorer
+
+    pipe = FakePipe()
+    out = _run_scorer(tmp_path, FinbertScorer(pipe=pipe), {"AAPL": _items("Meta beats on ad revenue")})
+    assert pipe.calls == []
+    assert math.isnan(out.iloc[0]["sentiment"])
+    assert out.iloc[0]["news_summary"] == "No recent headlines name AAPL."
+
+
+def test_finbert_reuses_stored_scores(tmp_path):
+    from sentiment import FinbertScorer
+
+    pipe = FakePipe()
+    scorer = FinbertScorer(pipe=pipe)
+    _run_scorer(tmp_path, scorer, {"AAPL": _items("Apple beats estimates")})
+    out = _run_scorer(tmp_path, scorer, {"AAPL": _items("Apple beats estimates")})
+    assert len(pipe.calls) == 1
+    assert out.iloc[0]["sentiment"] == pytest.approx(0.85)
+
+
+def test_missing_transformers_skips_sentiment(tmp_path, monkeypatch):
+    import builtins
+    from sentiment import FinbertScorer
+
+    real_import = builtins.__import__
+
+    def no_transformers(name, *a, **kw):
+        if name.startswith("transformers"):
+            raise ImportError("No module named 'transformers'")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_transformers)
+    out = _run_scorer(tmp_path, FinbertScorer(), {"AAPL": _items("Apple beats"), "MSFT": _items("Microsoft beats")})
+    assert out["sentiment"].isna().all()
+
+
+@pytest.mark.parametrize("ticker,title,expected", [
+    ("NVDA", "Nvidia's CEO testifies", True),
+    ("NVDA", "Jensen Huang faces the Senate", True),
+    ("JPM", "JPMorgan Chase (JPM) hit by cyber incident", True),
+    ("JPM", "Investors Chase yield as rates climb", False),
+    ("XOM", "How Big Could ExxonMobil's Next Fall Be?", True),
+    ("XOM", "Why Oil Stocks Will Be the Anti-Tech Trade", False),
+    ("META", "Metaverse spending slows", False),
+    ("SPY", "S&P 500 hits record", True),
+    ("AMD", "AMD unveils new chip", True),
+])
+def test_mentions_company(ticker, title, expected):
+    from sentiment import company_aliases, mentions_company
+    assert mentions_company(title, company_aliases(ticker)) is expected
+
+
+def test_make_scorer_defaults_to_free_finbert(monkeypatch):
+    from sentiment import FinbertScorer, make_scorer
+    monkeypatch.delenv("SENTIMENT_BACKEND", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-be-used")
+    assert isinstance(make_scorer(), FinbertScorer)
+    assert make_scorer("off") is None
 
 
 # ── Alerts ─────────────────────────────────────────────────────────────────────
