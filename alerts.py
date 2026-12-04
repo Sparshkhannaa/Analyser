@@ -25,6 +25,7 @@ def format_daily_message(
     closed: list[dict],
     still_open: list[dict],
     today: str,
+    queued: "list[dict] | None" = None,
 ) -> str:
     lines = [f"*Scanner — {today}*\n"]
 
@@ -40,15 +41,26 @@ def format_daily_message(
     else:
         lines.append("_No signals today_")
 
+    if queued:
+        lines.append("\n*Queued — buy at next open*")
+        for p in queued:
+            stop = f"  stop -{p['stop_pct'] * 100:.1f}%" if p.get("stop_pct") else ""
+            lines.append(f"`{p['ticker']}` (prob {p['prob']:.2f}){stop}")
+
     if opened:
-        lines.append("\n*Opened*")
+        lines.append("\n*Filled*")
         for p in opened:
-            lines.append(f"`{p['ticker']}` @ ${p['entry_price']:.2f}  (prob {p['prob']:.2f})")
+            when = f" on {p['open_date']}" if p.get("open_date") else ""
+            lines.append(f"`{p['ticker']}` @ ${p['entry_price']:.2f}{when}  (prob {p['prob']:.2f})")
 
     if still_open:
         lines.append("\n*Holding*")
         for p in still_open:
-            lines.append(f"`{p['ticker']}` entry ${p['entry_price']:.2f}  since {p['open_date']}")
+            stop_pct = p.get("stop_pct") or 0.02
+            stop = p["entry_price"] * (1 - stop_pct)
+            lines.append(
+                f"`{p['ticker']}` entry ${p['entry_price']:.2f}  stop ${stop:.2f}  since {p['open_date']}"
+            )
 
     if closed:
         lines.append("\n*Closed*")
@@ -56,6 +68,7 @@ def format_daily_message(
             sign = "+" if p["pnl_pct"] >= 0 else ""
             lines.append(
                 f"`{p['ticker']}` {sign}{p['pnl_pct']:.1f}%  [{p['exit_reason']}]"
+                + (f"  {p['exit_date']}" if p.get("exit_date") else "")
             )
 
     return "\n".join(lines)

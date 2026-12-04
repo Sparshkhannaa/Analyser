@@ -174,3 +174,89 @@ def test_stop_loss_none_holds_full_period():
 
     active_days = int((bt["position_size"] > 0).sum())
     assert active_days == 5
+
+
+# ── Return accounting ──────────────────────────────────────────────────────────
+
+def _flat_prices(n: int = 20) -> pd.DataFrame:
+    dates = pd.bdate_range("2022-01-03", periods=n)
+    p = np.full(n, 100.0)
+    return pd.DataFrame({"Open": p, "High": p, "Low": p, "Close": p.copy()}, index=dates)
+
+
+def test_overnight_gaps_are_counted():
+    """A 5-day hold must capture the full open-to-exit move, including overnight gaps."""
+    from backtest import run_backtest
+
+    prices = _flat_prices()
+    # Enter at the open of day 3 (100), close 100; then gap up 10% overnight on day 4.
+    prices.iloc[4:, prices.columns.get_loc("Open")] = 110.0
+    prices.iloc[4:, prices.columns.get_loc("High")] = 110.0
+    prices.iloc[4:, prices.columns.get_loc("Low")] = 110.0
+    prices.iloc[4:, prices.columns.get_loc("Close")] = 110.0
+    signals = pd.DataFrame({"signal": [1], "prob": [0.75]}, index=prices.index[2:3])
+
+    bt = run_backtest(prices, signals, cost_pct=0.0, stop_loss_pct=None)
+    # prob 0.75 → full position, so the strategy should be up 10%.
+    assert bt["cumulative"].iloc[-1] == pytest.approx(1.10)
+    trades = bt.attrs["trades"]
+    assert len(trades) == 1
+    assert trades.iloc[0]["return"] == pytest.approx(0.10)
+
+
+def test_gap_through_stop_fills_at_open_not_stop():
+    """If price gaps below the stop, the fill is the (worse) open — never a gain."""
+    from backtest import run_backtest
+
+    prices = _flat_prices()
+    # Entry at open of day 3 = 100; day 4 opens at 90 (gapped through a 98 stop).
+    for col in ("Open", "High", "Low", "Close"):
+        prices.iloc[4:, prices.columns.get_loc(col)] = 90.0
+    signals = pd.DataFrame({"signal": [1], "prob": [0.75]}, index=prices.index[2:3])
+
+    bt = run_backtest(prices, signals, cost_pct=0.0, stop_loss_pct=0.02)
+    trades = bt.attrs["trades"]
+    assert trades.iloc[0]["exit_reason"] == "stop_loss"
+    assert trades.iloc[0]["exit"] == pytest.approx(90.0)
+    assert bt["cumulative"].iloc[-1] == pytest.approx(0.90)
+
+
+def test_buy_and_hold_measured_over_same_window_as_strategy():
+    from backtest import run_backtest
+
+    prices = _flat_prices(30)
+    prices["Close"] = np.linspace(50, 150, 30)
+    signals = pd.DataFrame({"signal": 0, "prob": 0.4}, index=prices.index[20:])
+
+    bt = run_backtest(prices, signals)
+    assert bt.index[0] == prices.index[20]
+    expected = prices["Close"].iloc[-1] / prices["Close"].iloc[20] - 1
+    assert bt["bh_cumulative"].iloc[-1] - 1 == pytest.approx(expected)
+
+
+def test_trade_count_is_trades_not_days():
+    from backtest import run_backtest, compute_metrics
+
+    prices = _flat_prices(30)
+    signals = pd.DataFrame({"signal": [1], "prob": [0.7]}, index=prices.index[5:6])
+    metrics = compute_metrics(run_backtest(prices, signals, stop_loss_pct=None, hold_days=5))
+    assert metrics["trade_count"] == 1
+
+
+def test_default_stop_is_volatility_scaled():
+    """Volatile stocks get a wider stop than calm ones, clamped to 2–15%."""
+    from backtest import run_backtest
+
+    rng = np.random.default_rng(1)
+    dates = pd.bdate_range("2022-01-03", periods=60)
+    trades = {}
+    for name, daily_sd in (("calm", 0.002), ("wild", 0.03)):
+        close = 100 * np.cumprod(1 + rng.normal(0, daily_sd, 60))
+        prices = pd.DataFrame(
+            {"Open": close, "High": close, "Low": close, "Close": close}, index=dates
+        )
+        signals = pd.DataFrame({"signal": [1], "prob": [0.7]}, index=dates[40:41])
+        trades[name] = run_backtest(prices, signals).attrs["trades"].iloc[0]
+
+    assert trades["calm"]["stop_pct"] == pytest.approx(0.02)  # floor
+    assert 0.05 < trades["wild"]["stop_pct"] <= 0.15

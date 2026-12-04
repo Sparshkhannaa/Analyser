@@ -26,6 +26,11 @@ def fetch_vix(period_days: int = 1825) -> pd.DataFrame:
     return fetch_prices("^VIX", period_days)
 
 
+def fetch_market(period_days: int = 1825) -> pd.DataFrame:
+    """Broad-market benchmark used for market-context features."""
+    return fetch_prices("SPY", period_days)
+
+
 def fetch_earnings_dates(ticker: str) -> pd.DatetimeIndex:
     """Return all known earnings dates for ticker (past + upcoming)."""
     try:
@@ -73,73 +78,96 @@ def _compute_adx(high: pd.Series, low: pd.Series, close: pd.Series, period: int 
     return dx.ewm(alpha=alpha, adjust=False).mean()
 
 
+HORIZON = 5  # trading days ahead the model predicts
+
+# Every feature is scale-free (a ratio, return, or bounded oscillator) so a model
+# trained when a stock traded at $50 still applies when it trades at $500.
 _FEATURE_COLS = [
-    "lag_1", "lag_2", "lag_3", "lag_4", "lag_5",
-    "sma_7", "sma_14", "sma_21", "ema_12", "ema_26",
+    "ret_1", "ret_2", "ret_3", "ret_4", "ret_5",
+    "ret_5d", "ret_10d", "ret_20d", "ret_60d",
+    "close_sma_7", "close_sma_21", "close_sma_50", "close_sma_200",
+    "close_ema_12", "close_ema_26", "sma_50_200",
     "macd", "macd_signal", "macd_diff", "rsi",
-    "bb_middle", "bb_upper", "bb_lower", "bb_width", "bb_position",
-    "volatility", "atr", "atr_14",
-    "pct_change_1", "pct_change_5", "pct_change_10",
-    "volume_change_1", "volume_sma_20", "volume_ratio",
-    "momentum_5", "momentum_10", "high_low_ratio",
-    "vix", "vix_change_5", "adx",
+    "bb_width", "bb_position",
+    "volatility", "vol_ratio_5_20", "atr_pct", "range_pct",
+    "volume_change_1", "volume_ratio", "obv_slope",
+    "high_low_ratio", "gap",
+    "vix", "vix_change_5", "vix_rel_1y", "adx",
     "stoch_k", "stoch_d", "williams_r",
-    "obv", "obv_slope", "roc_5", "roc_10",
-    "day_of_week", "dist_52w_high", "dist_52w_low",
+    "dist_52w_high", "dist_52w_low",
+    "mkt_ret_5d", "mkt_ret_20d", "mkt_close_sma_200", "rel_ret_20d",
 ]
 
 
-def _build_feature_data(prices: pd.DataFrame, vix: pd.DataFrame) -> pd.DataFrame:
+def _build_feature_data(
+    prices: pd.DataFrame, vix: pd.DataFrame, market: "pd.DataFrame | None" = None
+) -> pd.DataFrame:
     data = prices.copy()
     close = data["Close"]
     high = data["High"]
     low = data["Low"]
+    open_ = data["Open"]
     volume = data["Volume"]
+    daily_ret = close.pct_change()
 
     for lag in range(1, 6):
-        data[f"lag_{lag}"] = close.shift(lag)
+        data[f"ret_{lag}"] = daily_ret.shift(lag - 1)
+    for w in (5, 10, 20, 60):
+        data[f"ret_{w}d"] = close.pct_change(w)
 
-    data["sma_7"] = close.rolling(7).mean()
-    data["sma_14"] = close.rolling(14).mean()
-    data["sma_21"] = close.rolling(21).mean()
-    data["ema_12"] = close.ewm(span=12, adjust=False).mean()
-    data["ema_26"] = close.ewm(span=26, adjust=False).mean()
+    sma_7 = close.rolling(7).mean()
+    sma_21 = close.rolling(21).mean()
+    sma_50 = close.rolling(50).mean()
+    sma_200 = close.rolling(200).mean()
+    ema_12 = close.ewm(span=12, adjust=False).mean()
+    ema_26 = close.ewm(span=26, adjust=False).mean()
+    data["close_sma_7"] = close / sma_7 - 1
+    data["close_sma_21"] = close / sma_21 - 1
+    data["close_sma_50"] = close / sma_50 - 1
+    data["close_sma_200"] = close / sma_200 - 1
+    data["close_ema_12"] = close / ema_12 - 1
+    data["close_ema_26"] = close / ema_26 - 1
+    data["sma_50_200"] = sma_50 / sma_200 - 1
 
-    data["macd"] = data["ema_12"] - data["ema_26"]
-    data["macd_signal"] = data["macd"].ewm(span=9, adjust=False).mean()
-    data["macd_diff"] = data["macd"] - data["macd_signal"]
+    macd = (ema_12 - ema_26) / close
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+    data["macd"] = macd
+    data["macd_signal"] = macd_signal
+    data["macd_diff"] = macd - macd_signal
 
     delta = close.diff()
-    gain = delta.where(delta > 0, 0).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-    data["rsi"] = 100 - (100 / (1 + gain / loss))
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    data["rsi"] = 100 - (100 / (1 + gain / loss.replace(0, np.nan)))
 
-    data["bb_middle"] = close.rolling(20).mean()
+    bb_middle = close.rolling(20).mean()
     bb_std = close.rolling(20).std()
-    data["bb_upper"] = data["bb_middle"] + 2 * bb_std
-    data["bb_lower"] = data["bb_middle"] - 2 * bb_std
-    data["bb_width"] = (data["bb_upper"] - data["bb_lower"]) / data["bb_middle"]
-    data["bb_position"] = (close - data["bb_lower"]) / (data["bb_upper"] - data["bb_lower"])
+    bb_upper = bb_middle + 2 * bb_std
+    bb_lower = bb_middle - 2 * bb_std
+    data["bb_width"] = (bb_upper - bb_lower) / bb_middle
+    data["bb_position"] = (close - bb_lower) / (bb_upper - bb_lower)
 
-    data["volatility"] = close.pct_change().rolling(20).std()
-    data["atr"] = high - low
-    data["atr_14"] = data["atr"].rolling(14).mean()
+    data["volatility"] = daily_ret.rolling(20).std()
+    data["vol_ratio_5_20"] = daily_ret.rolling(5).std() / data["volatility"]
+    prev_close = close.shift(1)
+    true_range = pd.concat(
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+    ).max(axis=1)
+    data["atr_pct"] = true_range.rolling(14).mean() / close
+    data["range_pct"] = (high - low) / close
 
-    data["pct_change_1"] = close.pct_change(1)
-    data["pct_change_5"] = close.pct_change(5)
-    data["pct_change_10"] = close.pct_change(10)
+    data["volume_change_1"] = volume.pct_change(1).replace([np.inf, -np.inf], np.nan)
+    data["volume_ratio"] = volume / volume.rolling(20).mean()
+    signed_vol = np.sign(close.diff()) * volume
+    data["obv_slope"] = signed_vol.rolling(20).sum() / volume.rolling(20).sum()
 
-    data["volume_change_1"] = volume.pct_change(1)
-    data["volume_sma_20"] = volume.rolling(20).mean()
-    data["volume_ratio"] = volume / data["volume_sma_20"]
-
-    data["momentum_5"] = close - close.shift(5)
-    data["momentum_10"] = close - close.shift(10)
     data["high_low_ratio"] = (close - low) / (high - low)
+    data["gap"] = open_ / prev_close - 1
 
     vix_close = vix["Close"].reindex(data.index, method="ffill")
     data["vix"] = vix_close
     data["vix_change_5"] = vix_close.pct_change(5)
+    data["vix_rel_1y"] = vix_close / vix_close.rolling(252, min_periods=60).median() - 1
 
     data["adx"] = _compute_adx(high, low, close)
 
@@ -148,39 +176,41 @@ def _build_feature_data(prices: pd.DataFrame, vix: pd.DataFrame) -> pd.DataFrame
     stoch_k = 100 * (close - low_14) / (high_14 - low_14)
     data["stoch_k"] = stoch_k
     data["stoch_d"] = stoch_k.rolling(3).mean()
-
     data["williams_r"] = -100 * (high_14 - close) / (high_14 - low_14)
 
-    obv = (np.sign(close.diff()) * volume).fillna(0).cumsum()
-    data["obv"] = obv
-    data["obv_slope"] = obv.diff(5)
+    rolling_high = close.rolling(252, min_periods=126).max()
+    rolling_low = close.rolling(252, min_periods=126).min()
+    data["dist_52w_high"] = close / rolling_high - 1
+    data["dist_52w_low"] = close / rolling_low - 1
 
-    data["roc_5"] = close.pct_change(5) * 100
-    data["roc_10"] = close.pct_change(10) * 100
+    # Broad-market context (SPY by default). Falls back to the stock itself.
+    mkt_close = (market["Close"] if market is not None else close).reindex(
+        data.index, method="ffill"
+    )
+    data["mkt_ret_5d"] = mkt_close.pct_change(5)
+    data["mkt_ret_20d"] = mkt_close.pct_change(20)
+    data["mkt_close_sma_200"] = mkt_close / mkt_close.rolling(200).mean() - 1
+    data["rel_ret_20d"] = data["ret_20d"] - data["mkt_ret_20d"]
 
-    data["day_of_week"] = data.index.dayofweek.astype(float)
-
-    rolling_high = close.rolling(252).max()
-    rolling_low = close.rolling(252).min()
-    data["dist_52w_high"] = (close - rolling_high) / rolling_high
-    data["dist_52w_low"] = (close - rolling_low) / rolling_low
-
+    data[_FEATURE_COLS] = data[_FEATURE_COLS].replace([np.inf, -np.inf], np.nan)
     return data
 
 
 def engineer_features(
-    prices: pd.DataFrame, vix: pd.DataFrame
+    prices: pd.DataFrame, vix: pd.DataFrame, market: "pd.DataFrame | None" = None
 ) -> tuple[pd.DataFrame, pd.Series]:
-    data = _build_feature_data(prices, vix)
+    data = _build_feature_data(prices, vix, market)
     close = prices["Close"]
-    fwd_close = close.shift(-5)
+    fwd_close = close.shift(-HORIZON)
     data["target"] = fwd_close.gt(close).astype(float).where(fwd_close.notna())
     data = data.dropna()
     return data[_FEATURE_COLS], data["target"]
 
 
-def engineer_features_inference(prices: pd.DataFrame, vix: pd.DataFrame) -> pd.DataFrame:
+def engineer_features_inference(
+    prices: pd.DataFrame, vix: pd.DataFrame, market: "pd.DataFrame | None" = None
+) -> pd.DataFrame:
     """Return the single most-recent feature row for live prediction (no target needed)."""
-    data = _build_feature_data(prices, vix)
+    data = _build_feature_data(prices, vix, market)
     data = data.dropna(subset=_FEATURE_COLS)
     return data[_FEATURE_COLS].iloc[[-1]]

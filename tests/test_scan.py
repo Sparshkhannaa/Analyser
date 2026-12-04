@@ -120,8 +120,10 @@ def test_scanner_output_columns():
          patch("scan.engineer_features_inference", return_value=_x_mock()):
         df = scan(["T1", "T2"], threshold=0.52)
 
-    assert df.shape == (2, 7)
-    assert set(df.columns) == {"ticker", "prob", "signal", "regime_ok", "near_earnings", "close", "sma_200"}
+    assert df.shape == (2, 9)
+    assert set(df.columns) == {"ticker", "prob", "signal", "regime_ok", "near_earnings", "close", "sma_200",
+                               "stop_pct", "as_of"}
+    assert df["stop_pct"].between(0.02, 0.15).all()
 
 
 # ── CSV output ─────────────────────────────────────────────────────────────────
@@ -160,7 +162,7 @@ def test_scanner_uses_cached_model():
          patch("scan.fetch_vix", return_value=vix), \
          patch("scan.model_is_stale", return_value=False), \
          patch("scan.load_model", return_value=model) as mock_load, \
-         patch("scan.walk_forward_predict") as mock_train, \
+         patch("scan.train_final_model") as mock_train, \
          patch("scan.fetch_earnings_dates", return_value=pd.DatetimeIndex([])), \
          patch("scan.engineer_features_inference", return_value=_x_mock()):
         scan(["FAKE"], threshold=0.52)
@@ -174,13 +176,12 @@ def test_scanner_retrains_stale_model():
     prices = _make_prices(uptrend=True)
     vix = _make_vix()
     model = _mock_model(prob=0.60)
-    fake_signals = pd.DataFrame({"signal": [1], "prob": [0.60]})
 
     with patch("scan.fetch_prices", return_value=prices), \
          patch("scan.fetch_vix", return_value=vix), \
          patch("scan.model_is_stale", return_value=True), \
          patch("scan.engineer_features", return_value=(pd.DataFrame(), pd.Series())), \
-         patch("scan.walk_forward_predict", return_value=(fake_signals, model)) as mock_train, \
+         patch("scan.train_final_model", return_value=model) as mock_train, \
          patch("scan.save_model") as mock_save, \
          patch("scan.fetch_earnings_dates", return_value=pd.DatetimeIndex([])), \
          patch("scan.engineer_features_inference", return_value=_x_mock()):

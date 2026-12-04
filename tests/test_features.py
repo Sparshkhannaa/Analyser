@@ -43,7 +43,9 @@ from features import engineer_features
 
 def test_engineer_features_column_count(synthetic_prices, synthetic_vix):
     X, y = engineer_features(synthetic_prices, synthetic_vix)
-    assert X.shape[1] == 44, f"Expected 44 features, got {X.shape[1]}"
+    from features import _FEATURE_COLS
+    assert list(X.columns) == _FEATURE_COLS
+    assert len(set(_FEATURE_COLS)) == len(_FEATURE_COLS)
 
 
 def test_engineer_features_no_nan(synthetic_prices, synthetic_vix):
@@ -69,7 +71,7 @@ def test_engineer_features_no_lookahead(synthetic_prices, synthetic_vix):
 def test_engineer_features_inference_returns_one_row(synthetic_prices, synthetic_vix):
     from features import engineer_features_inference, _FEATURE_COLS
     row = engineer_features_inference(synthetic_prices, synthetic_vix)
-    assert row.shape == (1, len(_FEATURE_COLS)), f"Expected (1, 44), got {row.shape}"
+    assert row.shape == (1, len(_FEATURE_COLS)), f"Expected (1, {len(_FEATURE_COLS)}), got {row.shape}"
     assert list(row.columns) == _FEATURE_COLS
     assert not row.isnull().values.any(), "Inference row contains NaN"
 

@@ -8,6 +8,7 @@ warnings.filterwarnings("ignore")
 import pandas as pd
 
 from features import (
+    _FEATURE_COLS,
     engineer_features,
     engineer_features_inference,
     fetch_earnings_dates,
@@ -15,7 +16,8 @@ from features import (
     fetch_vix,
     is_near_earnings,
 )
-from model import load_model, model_is_stale, save_model, walk_forward_predict
+from risk import current_stop_pct
+from model import load_model, model_is_stale, save_model, train_final_model
 
 DEFAULT_TICKERS = [
     "SPY", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "GOOGL",
@@ -34,15 +36,15 @@ def _get_or_train_model(
     ticker: str,
     prices: pd.DataFrame,
     vix: pd.DataFrame,
-    threshold: float,
+    market: "pd.DataFrame | None",
     force_retrain: bool,
 ):
-    if not force_retrain and not model_is_stale(ticker):
+    if not force_retrain and not model_is_stale(ticker, features=_FEATURE_COLS):
         print(f"  [{ticker}] Loading cached model...")
         return load_model(ticker)
-    print(f"  [{ticker}] Training model (walk-forward, ~2 min)...")
-    X, y = engineer_features(prices, vix)
-    _, model = walk_forward_predict(X, y, threshold=threshold)
+    print(f"  [{ticker}] Training model on full history...")
+    X, y = engineer_features(prices, vix, market)
+    model = train_final_model(X, y)
     save_model(model, ticker)
     return model
 
@@ -54,12 +56,18 @@ def scan(
     force_retrain: bool = False,
 ) -> pd.DataFrame:
     results = []
+    # Shared inputs are fetched once, not once per ticker.
+    vix = fetch_vix(period)
+    try:
+        market = fetch_prices("SPY", period)
+    except Exception as e:
+        print(f"  [SPY] market data unavailable ({e}) — using per-ticker fallback")
+        market = None
     for ticker in tickers:
         try:
             prices = fetch_prices(ticker, period)
-            vix = fetch_vix(period)
-            model = _get_or_train_model(ticker, prices, vix, threshold, force_retrain)
-            X_today = engineer_features_inference(prices, vix)
+            model = _get_or_train_model(ticker, prices, vix, market, force_retrain)
+            X_today = engineer_features_inference(prices, vix, market)
             prob = float(model.predict_proba(X_today)[:, 1][0])
             regime_ok, sma_200 = _compute_regime(prices)
             earnings_dates = fetch_earnings_dates(ticker)
@@ -73,13 +81,15 @@ def scan(
                 "near_earnings": near_earnings,
                 "close": float(prices["Close"].iloc[-1]),
                 "sma_200": sma_200,
+                "stop_pct": current_stop_pct(prices["Close"]),
+                "as_of": prices.index[-1].date().isoformat(),
             })
         except Exception as e:
             print(f"  [{ticker}] SKIPPED — {e}")
             continue
 
     if not results:
-        return pd.DataFrame(columns=["ticker", "prob", "signal", "regime_ok", "near_earnings", "close", "sma_200"])
+        return pd.DataFrame(columns=["ticker", "prob", "signal", "regime_ok", "near_earnings", "close", "sma_200", "stop_pct", "as_of"])
 
     return (
         pd.DataFrame(results)

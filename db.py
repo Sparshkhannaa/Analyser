@@ -26,6 +26,20 @@ def init_db(db_path: str = DB_PATH) -> None:
                 positions_closed  INTEGER
             )
         """)
+        # Signals waiting to be filled at the next session's open.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS pending_entries (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker      TEXT NOT NULL,
+                signal_date TEXT NOT NULL,
+                prob        REAL NOT NULL,
+                stop_pct    REAL
+            )
+        """)
+        # Migration: per-position stop distance (NULL = legacy fixed 2% stop).
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(positions)")}
+        if "stop_pct" not in cols:
+            conn.execute("ALTER TABLE positions ADD COLUMN stop_pct REAL")
 
 
 def open_position(
@@ -34,11 +48,13 @@ def open_position(
     entry_price: float,
     prob: float,
     db_path: str = DB_PATH,
+    stop_pct: "float | None" = None,
 ) -> int:
     with sqlite3.connect(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO positions (ticker, open_date, entry_price, prob) VALUES (?, ?, ?, ?)",
-            (ticker, open_date, entry_price, prob),
+            "INSERT INTO positions (ticker, open_date, entry_price, prob, stop_pct) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ticker, open_date, entry_price, prob, stop_pct),
         )
         return cur.lastrowid
 
@@ -83,3 +99,38 @@ def log_daily(
                VALUES (?, ?, ?, ?)""",
             (date, signals_found, positions_opened, positions_closed),
         )
+
+
+def add_pending(
+    ticker: str,
+    signal_date: str,
+    prob: float,
+    stop_pct: "float | None",
+    db_path: str = DB_PATH,
+) -> int:
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO pending_entries (ticker, signal_date, prob, stop_pct) VALUES (?, ?, ?, ?)",
+            (ticker, signal_date, prob, stop_pct),
+        )
+        return cur.lastrowid
+
+
+def get_pending(db_path: str = DB_PATH) -> list[dict]:
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM pending_entries ORDER BY signal_date, id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def delete_pending(pending_id: int, db_path: str = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM pending_entries WHERE id=?", (pending_id,))
+
+
+def has_run(date: str, db_path: str = DB_PATH) -> bool:
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT 1 FROM daily_log WHERE date=?", (date,)).fetchone()
+        return row is not None

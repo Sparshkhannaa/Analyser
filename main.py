@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from backtest import compute_metrics, run_backtest
-from features import engineer_features, fetch_earnings_dates, fetch_prices, fetch_vix
+from features import _FEATURE_COLS, engineer_features, fetch_earnings_dates, fetch_market, fetch_prices, fetch_vix
 from model import walk_forward_predict
 
 
@@ -26,8 +26,13 @@ def _print_results(metrics: dict, ticker: str, period: int) -> None:
     print(f"  {'Sortino Ratio':<28} {metrics['sortino']:>10.2f}")
     print(f"  {'Calmar Ratio':<28} {metrics['calmar']:>10.2f}")
     print(f"  {'Max Drawdown':<28} {metrics['max_drawdown']:>10.2%}")
-    print(f"  {'Win Rate':<28} {metrics['win_rate']:>10.2%}")
+    print(f"  {'-'*43}")
     print(f"  {'Total Trades':<28} {metrics['trade_count']:>10}")
+    print(f"  {'Win Rate (per trade)':<28} {metrics['win_rate']:>10.2%}")
+    print(f"  {'Avg Trade Return':<28} {metrics['avg_trade_return']:>10.2%}")
+    print(f"  {'Profit Factor':<28} {metrics['profit_factor']:>10.2f}")
+    print(f"  {'Stopped Out':<28} {metrics['stop_rate']:>10.2%}")
+    print(f"  {'Time in Market':<28} {metrics['exposure']:>10.2%}")
     print(f"{'='*65}\n")
 
 
@@ -90,10 +95,11 @@ def main(
     print(f"\nFetching {period} days of {ticker} data...")
     prices = fetch_prices(ticker, period)
     vix = fetch_vix(period)
+    market = prices if ticker.upper() == "SPY" else fetch_market(period)
     print(f"  Got {len(prices)} rows.")
 
-    print("Engineering 44 features...")
-    X, y = engineer_features(prices, vix)
+    print(f"Engineering {len(_FEATURE_COLS)} features...")
+    X, y = engineer_features(prices, vix, market)
     print(f"  {len(X)} rows ready for training.")
 
     print("Running walk-forward validation (this may take a few minutes)...")
@@ -119,6 +125,6 @@ if __name__ == "__main__":
     parser.add_argument("--ticker", type=str, default="SPY", help="Stock ticker (default: SPY)")
     parser.add_argument("--period", type=int, default=1825, help="Days of history (default: 1825 = 5 years)")
     parser.add_argument("--capital", type=float, default=100_000.0, help="Starting capital (default: 100000)")
-    parser.add_argument("--threshold", type=float, default=0.55, help="Signal confidence threshold (default: 0.55)")
+    parser.add_argument("--threshold", type=float, default=0.52, help="Signal confidence threshold (default: 0.52)")
     args = parser.parse_args()
     main(ticker=args.ticker, period=args.period, capital=args.capital, threshold=args.threshold)

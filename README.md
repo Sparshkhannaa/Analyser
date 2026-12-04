@@ -31,20 +31,20 @@ python scan.py --retrain
 
 ### 1. Feature Engineering (44 features)
 
-Raw OHLCV data is transformed into 44 technical indicators:
+Raw OHLCV data is transformed into 44 **scale-free** indicators (returns, ratios to moving averages, and bounded oscillators). Nothing depends on the raw price level, so a model trained when a stock traded at $50 still applies at $500.
 
 | Category | Features |
 |----------|----------|
-| Lag | Previous 5 closing prices |
-| Moving Averages | SMA 7/14/21, EMA 12/26 |
-| Trend | MACD, MACD signal, MACD diff |
-| Momentum | RSI, Stochastic %K/%D, Williams %R, ROC 5/10 |
-| Volatility | Bollinger Bands (width, position), ATR, ATR 14, rolling vol |
-| Volume | Volume change, volume SMA 20, volume ratio, OBV, OBV slope |
-| Price | % change 1/5/10 days, momentum 5/10, high-low ratio |
-| Market | VIX, VIX 5-day change, ADX |
-| Calendar | Day of week |
+| Returns | Daily returns for the last 5 days; 5/10/20/60-day returns |
+| Trend | Close vs SMA 7/21/50/200, close vs EMA 12/26, SMA 50 vs 200 |
+| MACD | MACD, signal, histogram (as % of price) |
+| Momentum | RSI (Wilder), Stochastic %K/%D, Williams %R |
+| Volatility | Bollinger width/position, 20-day vol, 5/20 vol ratio, ATR %, range % |
+| Volume | Volume change, volume ratio, 20-day OBV slope (normalised) |
+| Price action | Close position in the day's range, overnight gap |
+| Market | VIX, VIX 5-day change, VIX vs 1-year median, ADX |
 | Distance | Distance from 52-week high/low |
+| Market context | SPY 5/20-day return, SPY vs 200-day SMA, stock's 20-day return relative to SPY |
 
 **Target:** Binary — will the stock close higher 5 days from now? (1 = yes, 0 = no)
 
@@ -59,14 +59,16 @@ Training window 3: Days 1–630  → Predict days 631–693
 ...and so on
 ```
 
-Each prediction is made using only data that would have been available at that time. No future data leaks into training.
+Each prediction is made using only data that would have been available at that time. Because every label looks 5 days ahead, the last 5 rows before each test block are **purged** from training. Otherwise their labels would depend on prices inside the test block.
+
+The scanner's live model is trained separately on **all** available history (`train_final_model`), not on the last walk-forward fold.
 
 ### 3. XGBoost Classifier
 
 Key settings:
-- `n_estimators`: 500 (with early stopping at 30 rounds)
-- `max_depth`: 4
-- `learning_rate`: 0.05
+- `n_estimators`: up to 500 (early stopping after 50 rounds without improvement)
+- `max_depth`: 3, `min_child_weight`: 10, `reg_lambda`: 5 (heavier regularisation for noisy data)
+- `learning_rate`: 0.03
 - `scale_pos_weight`: auto-computed to correct class imbalance
 - `eval_metric`: AUC
 
@@ -83,15 +85,28 @@ A 0.52 probability → 8% position. A 0.75 probability → 100% position.
 ### 5. Backtesting
 
 - Signals hold for 5 days (non-overlapping)
-- Executes at next-day open price
-- 0.1% transaction cost per trade
-- Benchmarked against buy & hold
+- Enters at next-day open; day 1 earns open→close, later days earn close→close (overnight gaps count)
+- Volatility-scaled stop-loss: 2.5 × the 20-day daily volatility at signal time, clamped to 2–15% (see `risk.py`). It's checked against the intraday Low; if the open gaps through the stop, the fill is the open
+- 0.1% transaction cost on entry and on exit
+- Benchmarked against buy & hold **over the same out-of-sample window**
 
-### 6. Regime Filter (scanner only)
+### 6. Paper Trader (`trader.py`)
+
+Runs once per weekday via GitHub Actions and follows **the same rules as the backtest**:
+
+1. **Fill**: signals queued on the previous run are bought at the **open of the next session** after the signal bar.
+2. **Exit**: open positions are replayed bar by bar on completed daily bars. A position exits at its stop if a bar's Low reaches it (or at the open if it gapped through), otherwise at the close of the 5th bar.
+3. **Scan**: new signals are queued (shown in Telegram as *Queued — buy at next open*) with their volatility-scaled stop.
+
+Because only completed bars are used, the time of day the job runs doesn't matter (so daylight saving and GitHub's late starts don't either). A second run on the same day is skipped; use `python trader.py --force`, or the *force* option on the manual workflow trigger, to rerun.
+
+Positions opened before this logic existed have no stored `stop_pct` and keep their original fixed 2% stop.
+
+### 7. Regime Filter (scanner only)
 
 Before emitting a signal, the scanner checks: `close > 200-day SMA`. If the stock is in a downtrend, the signal is suppressed regardless of model confidence. This keeps the strategy long-only and avoids catching falling knives.
 
-### 7. Model Caching (scanner only)
+### 8. Model Caching (scanner only)
 
 Models are saved to `models/` after training. On subsequent runs, cached models load in seconds instead of retraining (~2 min per ticker). Models auto-retrain after 7 days, or on demand with `--retrain`.
 
@@ -190,7 +205,9 @@ One file per day. Build up a backlog over time.
 | **Sortino Ratio** | Like Sharpe but only penalises downside volatility |
 | **Calmar Ratio** | Annualised return divided by max drawdown |
 | **Max Drawdown** | Largest peak-to-trough loss during the period |
-| **Win Rate** | % of trade days with positive returns |
+| **Win Rate** | % of trades with a positive net return |
+| **Profit Factor** | Gross winning trade P&L ÷ gross losing trade P&L |
+| **Stopped Out** | % of trades that exited on the stop-loss |
 
 ## File Structure
 
@@ -201,6 +218,11 @@ Analyser/
 ├── features.py          # Feature engineering (44 features + inference)
 ├── model.py             # XGBoost training, walk-forward, save/load
 ├── backtest.py          # Simulation engine and metrics
+├── risk.py              # Shared trade rules: hold period, volatility stop, exit replay
+├── trader.py            # Daily paper trader (GitHub Actions)
+├── db.py                # SQLite storage for positions, queued entries, run log
+├── alerts.py            # Telegram messages
+├── dashboard/           # Streamlit dashboard
 ├── requirements.txt
 ├── charts/              # PNG charts from main.py runs
 ├── models/              # Cached XGBoost models (auto-generated)
@@ -211,7 +233,11 @@ Analyser/
     ├── test_model.py
     ├── test_backtest.py
     ├── test_integration.py
-    └── test_scan.py
+    ├── test_scan.py
+    ├── test_trader.py
+    ├── test_db.py
+    ├── test_alerts.py
+    └── test_dashboard_data.py
 ```
 
 ## Running Tests
@@ -220,7 +246,7 @@ Analyser/
 pytest -v
 ```
 
-37 tests covering feature engineering, model training, backtesting, scanner logic, model caching, and regime filtering.
+81 tests covering feature engineering, model training (including leakage checks), backtest accounting, scanner logic, model caching, regime filtering, and the paper trader.
 
 ## Requirements
 

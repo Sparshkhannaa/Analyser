@@ -56,10 +56,26 @@ def get_open_positions_enriched(db_path: str = DB_PATH) -> pd.DataFrame:
     prices = _fetch_current_prices(tuple(df["ticker"].tolist()))
     df["current_price"] = df["ticker"].map(prices)
     df["pnl_pct"] = (df["current_price"] - df["entry_price"]) / df["entry_price"] * 100
-    df["stop_level"] = df["entry_price"] * 0.98
+    stop_pct = df["stop_pct"] if "stop_pct" in df.columns else pd.Series(np.nan, index=df.index)
+    df["stop_pct"] = stop_pct.fillna(0.02)  # NULL = legacy fixed 2% stop
+    df["stop_level"] = df["entry_price"] * (1 - df["stop_pct"])
     today = date.today().isoformat()
     df["days_held"] = df["open_date"].apply(lambda d: int(np.busday_count(d, today)))
     return df
+
+
+@st.cache_data(ttl=60)
+def get_pending_entries(db_path: str = DB_PATH) -> pd.DataFrame:
+    """Signals queued to be bought at the next session's open."""
+    with sqlite3.connect(db_path) as conn:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_entries'"
+        ).fetchone()
+        if not has_table:
+            return pd.DataFrame()
+        return pd.read_sql_query(
+            "SELECT * FROM pending_entries ORDER BY signal_date, id", conn
+        )
 
 
 @st.cache_data(ttl=60)

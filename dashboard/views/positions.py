@@ -1,11 +1,26 @@
 import pandas as pd
 import streamlit as st
 
-from data import get_open_positions_enriched
+from data import get_open_positions_enriched, get_pending_entries
+
+
+def _render_pending() -> None:
+    pending = get_pending_entries()
+    if pending.empty:
+        return
+    items = ", ".join(
+        f"{r.ticker} (prob {r.prob:.2f})" for r in pending.itertuples()
+    )
+    st.markdown(
+        f'<p style="color:#888;font-size:13px;margin-top:12px">'
+        f'Queued — buy at next open: <span style="color:#a78bfa">{items}</span></p>',
+        unsafe_allow_html=True,
+    )
 
 
 def render_positions() -> None:
     df = get_open_positions_enriched()
+    _render_pending()
 
     if df.empty:
         st.markdown(

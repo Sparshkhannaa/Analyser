@@ -119,3 +119,55 @@ def test_model_is_stale_old(tmp_path, monkeypatch):
     (tmp_path / "OLD_meta.json").write_text(json.dumps(meta))
 
     assert model_is_stale("OLD") is True
+
+
+def test_walk_forward_purges_overlapping_labels(synthetic_prices, synthetic_vix, monkeypatch):
+    """Training rows whose 5-day labels reach into the test block must be excluded."""
+    import model as model_mod
+
+    X, y = engineer_features(synthetic_prices, synthetic_vix)
+    seen = []
+    real_train = model_mod.train_xgb
+
+    def spy_train(X_tr, y_tr, **kw):
+        seen.append(X_tr.index[-1])
+        return real_train(X_tr, y_tr, **kw)
+
+    monkeypatch.setattr(model_mod, "train_xgb", spy_train)
+    signals, _ = model_mod.walk_forward_predict(X, y, min_train_days=252, step_days=63)
+
+    first_test_pos = X.index.get_loc(signals.index[0])
+    last_train_pos = X.index.get_loc(seen[0])
+    assert first_test_pos - last_train_pos > model_mod.HORIZON
+
+
+def test_train_final_model_uses_all_rows(synthetic_prices, synthetic_vix):
+    from model import train_final_model
+
+    X, y = engineer_features(synthetic_prices, synthetic_vix)
+    m = train_final_model(X, y)
+    assert m.n_features_in_ == X.shape[1]
+    probs = m.predict_proba(X.iloc[[-1]])[:, 1]
+    assert 0 <= probs[0] <= 1
+
+
+def test_features_are_scale_invariant(synthetic_prices, synthetic_vix):
+    """Multiplying all prices by 10 must not change any feature (no raw price levels)."""
+    scaled = synthetic_prices.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        scaled[col] = scaled[col] * 10
+    X1, _ = engineer_features(synthetic_prices, synthetic_vix)
+    X2, _ = engineer_features(scaled, synthetic_vix)
+    pd.testing.assert_frame_equal(X1, X2, check_exact=False, rtol=1e-6)
+
+
+def test_model_is_stale_when_feature_set_changes(tmp_path, monkeypatch):
+    from model import model_is_stale
+    monkeypatch.setattr("model.MODEL_DIR", str(tmp_path))
+
+    meta = {"trained_at": datetime.now(timezone.utc).isoformat(), "features": ["old_a", "old_b"]}
+    (tmp_path / "X_xgb.pkl").write_text("dummy")
+    (tmp_path / "X_meta.json").write_text(json.dumps(meta))
+
+    assert model_is_stale("X", features=["old_a", "old_b"]) is False
+    assert model_is_stale("X", features=["new_a"]) is True
