@@ -102,11 +102,26 @@ Because only completed bars are used, the time of day the job runs doesn't matte
 
 Positions opened before this logic existed have no stored `stop_pct` and keep their original fixed 2% stop.
 
-### 7. Regime Filter (scanner only)
+### 7. News Sentiment (logged only)
+
+Each run, `sentiment.py` pulls recent Yahoo Finance headlines for every scanned ticker and has **Claude Haiku** (`claude-haiku-5-5`) mark each one as relevant or not, then score it from −1 (clearly negative for the stock over the next week) to +1. The feed often attaches articles about other companies, so only relevant headlines count toward the ticker's score.
+
+- **It does not affect trades.** Free news has no history, so its value can't be backtested yet. Scores are stored in `paper_trading.db` (`headlines`, `sentiment_log`) and shown in Telegram (`news +0.4`, plus a *Notable news* section for |score| ≥ 0.5) and on the dashboard.
+- **Test it before using it:** once a few months are logged, run `python sentiment.py --evaluate`. It measures whether sentiment predicted the next 5-day return (rank correlation and returns by negative/neutral/positive bucket).
+- **Cost:** each headline is scored once; about 20 small Haiku calls a day, a few cents a month.
+- **Credentials:** set the `ANTHROPIC_API_KEY` repository secret for GitHub Actions. Locally, run `ant auth login` or set `ANTHROPIC_API_KEY`. Without credentials, sentiment is skipped and trading runs as normal.
+
+```bash
+python sentiment.py --tickers AAPL XOM   # score now and print
+python scan.py --sentiment               # scanner with a News column
+python sentiment.py --evaluate           # does logged sentiment predict returns?
+```
+
+### 8. Regime Filter (scanner only)
 
 Before emitting a signal, the scanner checks: `close > 200-day SMA`. If the stock is in a downtrend, the signal is suppressed regardless of model confidence. This keeps the strategy long-only and avoids catching falling knives.
 
-### 8. Model Caching (scanner only)
+### 9. Model Caching (scanner only)
 
 Models are saved to `models/` after training. On subsequent runs, cached models load in seconds instead of retraining (~2 min per ticker). Models auto-retrain after 7 days, or on demand with `--retrain`.
 
@@ -220,6 +235,7 @@ Analyser/
 ├── backtest.py          # Simulation engine and metrics
 ├── risk.py              # Shared trade rules: hold period, volatility stop, exit replay
 ├── trader.py            # Daily paper trader (GitHub Actions)
+├── sentiment.py         # News sentiment via Claude Haiku (logged, not traded)
 ├── db.py                # SQLite storage for positions, queued entries, run log
 ├── alerts.py            # Telegram messages
 ├── dashboard/           # Streamlit dashboard
@@ -235,6 +251,7 @@ Analyser/
     ├── test_integration.py
     ├── test_scan.py
     ├── test_trader.py
+    ├── test_sentiment.py
     ├── test_db.py
     ├── test_alerts.py
     └── test_dashboard_data.py
@@ -246,7 +263,7 @@ Analyser/
 pytest -v
 ```
 
-81 tests covering feature engineering, model training (including leakage checks), backtest accounting, scanner logic, model caching, regime filtering, and the paper trader.
+95 tests covering feature engineering, model training (including leakage checks), backtest accounting, scanner logic, model caching, regime filtering, the paper trader, and news sentiment (with a fake Claude client, so tests make no API calls).
 
 ## Requirements
 

@@ -34,6 +34,7 @@ from db import (
 from features import fetch_prices
 from risk import HOLD_DAYS, LEGACY_STOP_PCT, simulate_exit
 from scan import DEFAULT_TICKERS, scan
+from sentiment import get_sentiment
 
 PENDING_MAX_AGE_DAYS = 10  # drop a queued entry if no fill bar appears by then
 
@@ -98,6 +99,17 @@ def _process_exits(get_bars, db_path: str, hold_days: int) -> list[dict]:
     return closed
 
 
+def _add_sentiment(scan_df: pd.DataFrame, db_path: str, today_str: str) -> pd.DataFrame:
+    """Attach news sentiment columns. Any failure leaves the scan untouched."""
+    try:
+        as_of = dict(zip(scan_df["ticker"], scan_df["as_of"])) if "as_of" in scan_df else {}
+        sent = get_sentiment(list(scan_df["ticker"]), db_path=db_path, run_date=today_str, as_of=as_of)
+        return scan_df.merge(sent, on="ticker", how="left")
+    except Exception as e:
+        print(f"  [sentiment] skipped — {e.__class__.__name__}: {e}")
+        return scan_df
+
+
 def run_daily(
     tickers: list[str] | None = None,
     threshold: float = 0.52,
@@ -105,6 +117,7 @@ def run_daily(
     db_path: str = "paper_trading.db",
     today: date | None = None,
     force: bool = False,
+    with_sentiment: bool = True,
 ) -> pd.DataFrame:
     init_db(db_path)
     today = today or date.today()
@@ -125,6 +138,10 @@ def run_daily(
 
     # 3. Scan and queue new entries for tickers not already held or queued.
     scan_df = scan(tickers, threshold=threshold)
+
+    # 3b. News sentiment — logged and reported only; it does NOT affect trades.
+    if with_sentiment and not scan_df.empty:
+        scan_df = _add_sentiment(scan_df, db_path, today_str)
     busy = {p["ticker"] for p in get_open_positions(db_path)}
     busy |= {p["ticker"] for p in get_pending(db_path)}
     queued: list[dict] = []

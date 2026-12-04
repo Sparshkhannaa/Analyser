@@ -37,9 +37,14 @@ def format_daily_message(
         for _, row in new_longs.iterrows():
             flag = "✅" if row["regime_ok"] else "❌"
             earn = "  ⚠️ earnings" if row["near_earnings"] else ""
-            lines.append(f"`{row['ticker']:<6}` {row['prob']:.2f}  {flag}{earn}")
+            lines.append(f"`{row['ticker']:<6}` {row['prob']:.2f}  {flag}{earn}{_news_tag(row)}")
     else:
         lines.append("_No signals today_")
+
+    notable = _notable_news(scan_df)
+    if notable:
+        lines.append("\n*Notable news* _(logged only, not used for trades)_")
+        lines.extend(notable)
 
     if queued:
         lines.append("\n*Queued — buy at next open*")
@@ -72,3 +77,38 @@ def format_daily_message(
             )
 
     return "\n".join(lines)
+
+
+NOTABLE_SENTIMENT = 0.5
+
+
+def _md_escape(text: str) -> str:
+    """Escape Telegram legacy-Markdown control characters in free text."""
+    for ch in ("\\", "_", "*", "`", "["):
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
+def _has_sentiment(row) -> bool:
+    try:
+        return row.get("sentiment") is not None and row["sentiment"] == row["sentiment"]  # not NaN
+    except (KeyError, TypeError):
+        return False
+
+
+def _news_tag(row) -> str:
+    return f"  news {row['sentiment']:+.1f}" if _has_sentiment(row) else ""
+
+
+def _notable_news(scan_df) -> list[str]:
+    if scan_df is None or scan_df.empty or "sentiment" not in scan_df.columns:
+        return []
+    out = []
+    strong = scan_df[scan_df["sentiment"].abs() >= NOTABLE_SENTIMENT]
+    for _, row in strong.sort_values("sentiment").iterrows():
+        summary = str(row.get("news_summary") or "").strip()
+        line = f"`{row['ticker']}` {row['sentiment']:+.1f}"
+        if summary:
+            line += f" — {_md_escape(summary[:160])}"
+        out.append(line)
+    return out

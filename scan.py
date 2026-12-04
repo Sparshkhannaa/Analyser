@@ -105,13 +105,18 @@ def _print_results(df: pd.DataFrame, threshold: float) -> None:
     print(f"\n{'=' * 65}")
     print(f"  SCANNER — {today}  |  threshold: {threshold}  |  {n} tickers")
     print(f"{'=' * 65}")
-    print(f"  {'Ticker':<8} {'Prob':>6}  {'Signal':<8} {'Regime':<8} {'Earnings'}")
-    print(f"  {'-' * 7} {'-' * 6}  {'-' * 7} {'-' * 7} {'-' * 8}")
+    has_news = "sentiment" in df.columns
+    news_hdr = f" {'News':>5}" if has_news else ""
+    print(f"  {'Ticker':<8} {'Prob':>6}  {'Signal':<8} {'Regime':<8} {'Earnings':<8}{news_hdr}")
+    print(f"  {'-' * 7} {'-' * 6}  {'-' * 7} {'-' * 7} {'-' * 8}" + (f" {'-' * 5}" if has_news else ""))
     for _, row in df.iterrows():
         signal_str = "LONG" if row["signal"] == 1 else "-"
         regime_str = "YES" if row["regime_ok"] else "NO"
         earnings_str = "NEAR" if row["near_earnings"] else "-"
-        print(f"  {row['ticker']:<8} {row['prob']:>6.2f}  {signal_str:<8} {regime_str:<8} {earnings_str}")
+        news = ""
+        if has_news:
+            news = f" {row['sentiment']:>+5.1f}" if pd.notna(row["sentiment"]) else f" {'—':>5}"
+        print(f"  {row['ticker']:<8} {row['prob']:>6.2f}  {signal_str:<8} {regime_str:<8} {earnings_str:<8}{news}")
     print(f"{'=' * 65}")
     print(f"  {longs} long signal{'s' if longs != 1 else ''}")
     print(f"{'=' * 65}\n")
@@ -132,6 +137,7 @@ def main(
     period: int = 1825,
     threshold: float = 0.52,
     force_retrain: bool = False,
+    with_sentiment: bool = False,
 ) -> pd.DataFrame:
     tickers = tickers or DEFAULT_TICKERS
     print(f"\nScanning {len(tickers)} ticker{'s' if len(tickers) != 1 else ''}...")
@@ -139,6 +145,10 @@ def main(
     if df.empty:
         print("No results — all tickers skipped.")
         return df
+    if with_sentiment:
+        from sentiment import get_sentiment
+        sent = get_sentiment(list(df["ticker"]), as_of=dict(zip(df["ticker"], df["as_of"])))
+        df = df.merge(sent, on="ticker", how="left")
     _print_results(df, threshold)
     path = _save_csv(df)
     print(f"Saved: {path}")
@@ -163,10 +173,15 @@ if __name__ == "__main__":
         "--retrain", action="store_true",
         help="Force retrain all models regardless of cache age"
     )
+    parser.add_argument(
+        "--sentiment", action="store_true",
+        help="Also score news sentiment with Claude Haiku (informational only)"
+    )
     args = parser.parse_args()
     main(
         tickers=args.tickers,
         period=args.period,
         threshold=args.threshold,
         force_retrain=args.retrain,
+        with_sentiment=args.sentiment,
     )

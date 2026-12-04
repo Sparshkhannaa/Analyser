@@ -64,6 +64,24 @@ def get_open_positions_enriched(db_path: str = DB_PATH) -> pd.DataFrame:
     return df
 
 
+@st.cache_data(ttl=300)
+def get_latest_sentiment(db_path: str = DB_PATH) -> pd.DataFrame:
+    """Most recent logged news sentiment per ticker (empty if none logged yet)."""
+    with sqlite3.connect(db_path) as conn:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sentiment_log'"
+        ).fetchone()
+        if not has_table:
+            return pd.DataFrame(columns=["ticker", "sentiment", "n_relevant", "summary", "date"])
+        return pd.read_sql_query(
+            """SELECT s.ticker, s.sentiment, s.n_relevant, s.summary, s.date
+               FROM sentiment_log s
+               JOIN (SELECT ticker, MAX(date) AS d FROM sentiment_log GROUP BY ticker) m
+                 ON s.ticker = m.ticker AND s.date = m.d""",
+            conn,
+        )
+
+
 @st.cache_data(ttl=60)
 def get_pending_entries(db_path: str = DB_PATH) -> pd.DataFrame:
     """Signals queued to be bought at the next session's open."""
